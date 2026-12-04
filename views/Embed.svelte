@@ -7,6 +7,7 @@
     // view-engine (req.query is forwarded as component props on both SSR and
     // hydration) — no onMount/URLSearchParams parsing needed.
     export let path = '';
+    export let line = '';
     export let embedded = false;
     export let value = '';
     const dispatch = createEventDispatcher();
@@ -14,6 +15,7 @@
     // Keep in sync with the CORE_PACKAGES list in views/Index.svelte.
     const CORE_PACKAGES = ['agent','agent-config','agent-host','delegatus','engineer','router','sandbox','scheduler','tasks','navegador','adb','moondream','ntfy','memory-tools'];
 
+    let editor;
     let content = '';
     let originalContent = '';
     let isLoading = !embedded;
@@ -149,6 +151,11 @@
             <div class="empty-state"><p>{loadError}</p></div>
         {:else}
             <Editor
+                on:ready={() => {
+                    const initialLine = Number(line);
+                    if (Number.isSafeInteger(initialLine) && initialLine > 0) editor?.goToLine(initialLine);
+                }}
+                bind:this={editor}
                 value={content}
                 {path}
                 {theme}

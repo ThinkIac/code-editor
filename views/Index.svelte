@@ -55,6 +55,7 @@
     const GIT_BADGE = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R', copied: 'C', conflict: '!', untracked: '?' };
 
     let editorRef;
+    let typeCompletions = [];
 
     const CORE_PACKAGES = ['agent','agent-config','agent-host','delegatus','engineer','router','sandbox','scheduler','tasks','navegador','adb','moondream','ntfy','memory-tools'];
 
@@ -149,6 +150,19 @@
         expandedFolders = new Set(saved?.expandedFolders ?? []);
         showTerminal = saved?.showTerminal ?? false;
         await loadFiles(packageId);
+        loadTypeCompletions(packageId); // suggestions enhance the editor but never block the file tree
+    }
+
+    async function loadTypeCompletions(packageId) {
+        typeCompletions = [];
+        try {
+            const res = await fetch(`/code-editor/symbols?package=${encodeURIComponent(packageId)}`);
+            if (res.ok && packageId === selectedPackageId) typeCompletions = (await res.json()).symbols ?? [];
+        } catch {
+            // An older request can finish after the user changes package. It
+            // must not erase completions that the new package just loaded.
+            if (packageId === selectedPackageId) typeCompletions = [];
+        }
     }
 
     function saveEnvironment() {
@@ -264,6 +278,27 @@
             }
         } catch (e) { console.error(e); }
         isLoadingFile = false;
+    }
+
+    async function openDefinition({ detail }) {
+        if (!activeTab || extOf(activeTab.path) !== 'type' || !selectedPackage) return;
+        try {
+            const params = new URLSearchParams({ package: selectedPackage.id, path: activeTab.path, symbol: detail.word });
+            const res = await fetch(`/code-editor/definition?${params}`);
+            const target = await res.json();
+            if (!res.ok || !target.found) {
+                saveMessage = `Definition not found: ${detail.word}`;
+                saveMessageType = 'error';
+                setTimeout(() => { saveMessage = ''; }, 2500);
+                return;
+            }
+            await openFile(target.path);
+            await tick();
+            editorRef?.goToLine(target.line);
+        } catch {
+            saveMessage = 'Could not resolve definition'; saveMessageType = 'error';
+            setTimeout(() => { saveMessage = ''; }, 2500);
+        }
     }
 
     // `force` skips the mtime check — only set from the conflict dialog, where
@@ -402,6 +437,7 @@
         sh:    ['sh', 'ic-sh'],
         bash:  ['sh', 'ic-sh'],
         py:    ['py', 'ic-py'],
+        type:  ['TYPE', 'ic-type'],
     };
 
     function getFileIcon(ext) {
@@ -811,10 +847,12 @@
                     bind:this={editorRef}
                     value={fileContent}
                     path={activeTab.path}
+                    completions={typeCompletions}
                     {theme}
                     fontSize={editorFontSize}
                     on:change={onEditorChange}
                     on:save={() => saveFile()}
+                    on:definition={openDefinition}
                 />
             {/if}
         </div>
@@ -1167,6 +1205,17 @@
     .ic-txt { background:#3a3a3a; color:#d0d0d0; }
     .ic-sh  { background:#4d4d4d; color:#89e051; }
     .ic-py  { background:#3572a5; color:#ffd43b; }
+    /* .type is CoffeeScript 2. Unlike brand-colour badges, it deliberately
+       follows the active Thinkiac theme in both the file tree and open tabs. */
+    .ic-type {
+        width: 20px;
+        box-sizing: border-box;
+        padding: 1px 0;
+        background: var(--tk-accent);
+        color: var(--tk-on-accent);
+        font-size: 8px;
+        letter-spacing: -.35px;
+    }
     /* Fallback for anything not in FILE_ICONS. Without a rule of its own this
        badge was a blank, unstyled box — the "missing icon". */
     .ic-file { background: var(--vsc-surface2); color: var(--vsc-muted); }

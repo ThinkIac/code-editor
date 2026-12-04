@@ -10,6 +10,8 @@
     export let theme = 'dark';
     export let fontSize = 13;
     export let readOnly = false;
+    /** Public symbols collected from sibling LogosType modules. */
+    export let completions = [];
 
     const dispatch = createEventDispatcher();
 
@@ -24,9 +26,10 @@
         view = cm.createEditor({
             parent: host,
             doc: value ?? '',
-            path, theme, fontSize, readOnly,
+            path, theme, fontSize, readOnly, completions,
             onChange: (doc) => dispatch('change', doc),
             onSave: () => dispatch('save'),
+            onDefinition: (target) => dispatch('definition', target),
         });
         ready = true;
         dispatch('ready');
@@ -38,6 +41,7 @@
     // event back in any reactive order without resetting its selection.
     $: if (ready && view && cm.docOf(view) !== (value ?? '')) cm.setDoc(view, value ?? '');
     $: if (ready && view) cm.setLanguage(view, path);
+    $: if (ready && view) cm.setCompletions(view, completions);
     $: if (ready && view) cm.setTheme(view, theme, fontSize);
     $: if (ready && view) cm.setReadOnly(view, readOnly);
 

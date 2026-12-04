@@ -51,3 +51,23 @@ test('editor keeps the selection when its own input is echoed back by the parent
   assert.match(source, /cm\.docOf\(view\) !== \(value \?\? ''\)/);
   assert.doesNotMatch(source, /lastEmitted/);
 });
+
+test('LogosType definition matcher finds declarations without matching references', () => {
+  const source = [
+    "runner = (host) -> host.run()",
+    '  @register module commands',
+    'runner host',
+  ].join('\n');
+  assert.equal(_test.definitionLine(source, 'runner'), 1);
+  assert.equal(_test.definitionLine(source, 'commands'), 2);
+  assert.equal(_test.definitionLine(source, 'missing'), null);
+});
+
+test('LogosType symbol index exposes declarations for sibling-module completion', () => {
+  const source = [
+    'export class SessionStore',
+    'requestOpenAI = (target) -> target',
+    '  @register capability openaiClient',
+  ].join('\n');
+  assert.deepEqual(_test.typeSymbols(source), ['SessionStore', 'requestOpenAI', 'openaiClient']);
+});

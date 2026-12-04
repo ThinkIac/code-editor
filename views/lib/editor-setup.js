@@ -35,6 +35,7 @@ import { yaml } from '@codemirror/lang-yaml';
 import { shell } from '@codemirror/legacy-modes/mode/shell';
 import { toml } from '@codemirror/legacy-modes/mode/toml';
 import { properties } from '@codemirror/legacy-modes/mode/properties';
+import { coffeeScript } from '@codemirror/legacy-modes/mode/coffeescript';
 
 // ── Language selection ──────────────────────────────────────────────────────
 // Keyed by extension, like the old LANG_BY_EXT, but each entry now yields a
@@ -55,7 +56,62 @@ const LANGUAGES = {
     sh: () => StreamLanguage.define(shell), bash: () => StreamLanguage.define(shell),
     toml: () => StreamLanguage.define(toml),
     ini: () => StreamLanguage.define(properties),
+    // .type files are CoffeeScript 2 sources. CodeMirror's CoffeeScript stream
+    // grammar covers its indentation-driven syntax while retaining the common
+    // editor features (folding, matching and the shared theme).
+    type: () => StreamLanguage.define(coffeeScript),
 };
+
+// LogosType is CoffeeScript 2 plus a small, intentional vocabulary used by
+// runtime modules. Keeping it as completions (instead of a forked grammar)
+// means ordinary CoffeeScript remains valid while the DSL is discoverable.
+const LOGOS_TYPE_COMPLETIONS = [
+    'await', 'unless', 'until', 'when', 'then', 'is', 'isnt', 'and', 'or', 'not',
+    'module', 'model', 'schema', 'capability', 'context', 'phase', 'install',
+    'register', 'accepts', 'provides', 'requires', 'dependency', 'export',
+].map(label => ({ label, type: 'keyword' }));
+
+function declaredSymbols(source) {
+    const symbols = new Set();
+    const declaration = /^(?:\s*export\s+)?(?:class|model|schema|interface|type|function)\s+([A-Za-z_$][\w$-]*)\b/;
+    const assignment = /^\s*(?:export\s+)?([A-Za-z_$][\w$-]*)\s*=/;
+    const registered = /@register\s+(?:module|model|capability)\s+([A-Za-z_$][\w$-]*)\b/;
+    for (const line of source.split(/\r?\n/)) {
+        const match = line.match(declaration) || line.match(assignment) || line.match(registered);
+        if (match) symbols.add(match[1]);
+    }
+    return [...symbols];
+}
+
+function logosTypeCompletions(symbols = []) {
+    return (context) => {
+    const word = context.matchBefore(/[A-Za-z_][\w-]*/);
+    if (!word || (word.from === word.to && !context.explicit)) return null;
+        // Symbols from sibling modules arrive from the selected package, while
+        // declarations in the active buffer stay current before the file is saved.
+        const local = declaredSymbols(context.state.doc.toString());
+        const options = new Map(LOGOS_TYPE_COMPLETIONS.map(item => [item.label, item]));
+        for (const label of [...symbols, ...local]) options.set(label, { label, type: 'function' });
+        return { from: word.from, options: [...options.values()] };
+    };
+}
+
+function completionFor(filePath, symbols) {
+    return extOf(filePath) === 'type'
+        ? autocompletion({ override: [logosTypeCompletions(symbols)] })
+        : autocompletion();
+}
+
+function wordAt(view, pos) {
+    const line = view.state.doc.lineAt(pos);
+    const local = pos - line.from;
+    const match = /[A-Za-z_$][\w$-]*/g;
+    let found;
+    while ((found = match.exec(line.text))) {
+        if (local >= found.index && local <= found.index + found[0].length) return { word: found[0], line: line.number };
+    }
+    return null;
+}
 
 export { extOf, langLabel } from './lang-label.js';
 
@@ -143,8 +199,9 @@ function confOf(view) {
     return conf;
 }
 
-export function createEditor({ parent, doc = '', path = '', theme = 'dark', fontSize = 13, readOnly = false, onChange, onSave }) {
+export function createEditor({ parent, doc = '', path = '', theme = 'dark', fontSize = 13, readOnly = false, completions = [], onChange, onSave, onDefinition }) {
     const languageConf = new Compartment();
+    const completionConf = new Compartment();
     const themeConf = new Compartment();
     const readOnlyConf = new Compartment();
     const state = EditorState.create({
@@ -161,7 +218,7 @@ export function createEditor({ parent, doc = '', path = '', theme = 'dark', font
             indentOnInput(),
             bracketMatching(),
             closeBrackets(),
-            autocompletion(),
+            completionConf.of(completionFor(path, completions)),
             rectangularSelection(),
             crosshairCursor(),
             highlightActiveLine(),
@@ -187,10 +244,21 @@ export function createEditor({ parent, doc = '', path = '', theme = 'dark', font
             EditorView.updateListener.of((update) => {
                 if (update.docChanged) onChange?.(update.state.doc.toString());
             }),
+            EditorView.domEventHandlers({
+                mousedown(event, view) {
+                    if (extOf(path) !== 'type' || !(event.ctrlKey || event.metaKey)) return false;
+                    const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+                    const target = pos == null ? null : wordAt(view, pos);
+                    if (!target) return false;
+                    event.preventDefault();
+                    onDefinition?.(target);
+                    return true;
+                },
+            }),
         ],
     });
     const view = new EditorView({ state, parent });
-    CONF.set(view, { languageConf, themeConf, readOnlyConf });
+    CONF.set(view, { languageConf, completionConf, themeConf, readOnlyConf, path, completions });
     return view;
 }
 
@@ -216,7 +284,18 @@ export function setDoc(view, text) {
 }
 
 export function setLanguage(view, path) {
-    view.dispatch({ effects: confOf(view).languageConf.reconfigure(languageFor(path)) });
+    const conf = confOf(view);
+    conf.path = path;
+    view.dispatch({ effects: [
+        conf.languageConf.reconfigure(languageFor(path)),
+        conf.completionConf.reconfigure(completionFor(path, conf.completions)),
+    ] });
+}
+
+export function setCompletions(view, completions = []) {
+    const conf = confOf(view);
+    conf.completions = completions;
+    view.dispatch({ effects: conf.completionConf.reconfigure(completionFor(conf.path, completions)) });
 }
 
 export function setTheme(view, theme, fontSize) {

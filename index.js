@@ -16,7 +16,7 @@ const TEXT_FILE_LIMIT = 2 * 1024 * 1024;
 const EDITABLE_EXTS = [
     '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.svelte', '.json',
     '.css', '.scss', '.html', '.htm', '.md', '.markdown', '.yaml', '.yml',
-    '.py', '.sh', '.bash', '.sql', '.toml', '.ini', '.txt', '.prisma',
+    '.py', '.sh', '.bash', '.sql', '.toml', '.ini', '.txt', '.prisma', '.type', '.schema', '.scriba',
 ];
 // Extensionless files that are still plain text worth editing. Without these,
 // a Dockerfile or a LICENSE is invisible in the explorer.
@@ -454,6 +454,66 @@ async function handleSearch(packageId, query) {
     return { query: needle, results };
 }
 
+// LogosType modules are plain CoffeeScript 2. This deliberately small resolver
+// handles declarations that have a stable name without pretending to be a full
+// compiler: Ctrl/Cmd+click is useful immediately and cannot navigate outside
+// the selected package.
+function definitionLine(source, symbol) {
+    const escaped = symbol.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+        new RegExp(`^\\s*(?:export\\s+)?(?:class|model|schema|interface|type|function)\\s+${escaped}\\b`),
+        new RegExp(`^\\s*${escaped}\\s*=\\s*(?:\\([^)]*\\)\\s*)?(?:->|=>)`),
+        new RegExp(`@register\\s+(?:module|model|capability)\\s+${escaped}\\b`),
+    ];
+    const lines = source.split(/\r?\n/);
+    const index = lines.findIndex(line => patterns.some(pattern => pattern.test(line)));
+    return index === -1 ? null : index + 1;
+}
+
+// Deliberately mirrors the declaration forms accepted by definitionLine. This
+// is an editor index, not a compiler: it stays fast, works for unsaved module
+// layouts, and only exposes names inside the selected package.
+function typeSymbols(source) {
+    const symbols = new Set();
+    const patterns = [
+        /^\s*(?:export\s+)?(?:class|model|schema|interface|type|function)\s+([A-Za-z_$][\w$-]*)\b/,
+        /^\s*(?:export\s+)?([A-Za-z_$][\w$-]*)\s*=/,
+        /@register\s+(?:module|model|capability)\s+([A-Za-z_$][\w$-]*)\b/,
+    ];
+    for (const line of source.split(/\r?\n/)) {
+        const match = patterns.map(pattern => line.match(pattern)).find(Boolean);
+        if (match) symbols.add(match[1]);
+    }
+    return [...symbols];
+}
+
+async function handleTypeSymbols(packageId) {
+    const entries = await handleListFiles(packageId);
+    const symbols = new Set();
+    for (const entry of entries) {
+        if (entry.type !== 'file' || !entry.path.endsWith('.type')) continue;
+        const source = await fs.promises.readFile(targetPath(packageId, entry.path), 'utf8');
+        for (const symbol of typeSymbols(source)) symbols.add(symbol);
+    }
+    return { symbols: [...symbols].sort((a, b) => a.localeCompare(b)) };
+}
+
+async function handleDefinition(packageId, filePath, symbol) {
+    safeFilePath(filePath);
+    if (typeof symbol !== 'string' || !/^[A-Za-z_$][\w$-]*$/.test(symbol)) throw httpError(400, 'Invalid symbol');
+    const entries = await handleListFiles(packageId);
+    // Current file first is deterministic when a local definition shadows an
+    // imported module symbol. Only .type files participate in this resolver.
+    const ordered = entries.filter(entry => entry.type === 'file' && entry.path.endsWith('.type'))
+        .sort((a, b) => (a.path === filePath ? -1 : b.path === filePath ? 1 : a.path.localeCompare(b.path)));
+    for (const entry of ordered) {
+        const source = await fs.promises.readFile(targetPath(packageId, entry.path), 'utf8');
+        const line = definitionLine(source, symbol);
+        if (line) return { found: true, path: entry.path, line, symbol };
+    }
+    return { found: false, symbol };
+}
+
 // Turns a rejected handler into a JSON body plus the status it asked for,
 // instead of letting the framework surface an opaque 500.
 async function respond(res, promise) {
@@ -597,6 +657,26 @@ module.exports = {
         return respond(res, handleSearch(packageId, q));
     },
 
+    routerDefinition(req, res) {
+        /**
+         * @register_router definition
+         * @method GET
+         */
+        const { package: packageId, path: filePath, symbol } = req.query || {};
+        if (!packageId || !filePath || !symbol) { res.status(400); return { error: 'Missing package, path or symbol' }; }
+        return respond(res, handleDefinition(packageId, filePath, symbol));
+    },
+
+    routerSymbols(req, res) {
+        /**
+         * @register_router symbols
+         * @method GET
+         */
+        const { package: packageId } = req.query || {};
+        if (!packageId) { res.status(400); return { error: 'Missing package' }; }
+        return respond(res, handleTypeSymbols(packageId));
+    },
+
     routerReadFileByPath(req, res) {
         /**
          * @register_router file/read-by-path
@@ -665,5 +745,6 @@ module.exports = {
         compareEntries, safeFilePath, safePackageId, isEditable, EDITABLE_EXTS,
         looksBinary, backupSlug, handleReadFile, handleWriteFile, handleDelete, BACKUPS_DIR,
         gitLabel, stripCodeFence, handleGitStatus, handleGitDiff, handleAiAssist, AI_ACTIONS,
+        definitionLine, handleDefinition, typeSymbols, handleTypeSymbols,
     }
 };

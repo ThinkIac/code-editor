@@ -4,7 +4,7 @@
 export const KNOWN_LANGS = new Set([
     'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx', 'svelte', 'html', 'htm', 'json',
     'css', 'scss', 'md', 'markdown', 'py', 'sql', 'yaml', 'yml', 'sh', 'bash',
-    'toml', 'ini',
+    'toml', 'ini', 'type',
 ]);
 
 /**
@@ -21,5 +21,5 @@ export function extOf(filePath) {
 /** Label for the status bar; 'text' when no grammar is wired up. */
 export function langLabel(filePath) {
     const ext = extOf(filePath);
-    return KNOWN_LANGS.has(ext) ? ext : 'text';
+    return ext === 'type' ? 'CoffeeScript 2' : (KNOWN_LANGS.has(ext) ? ext : 'text');
 }
